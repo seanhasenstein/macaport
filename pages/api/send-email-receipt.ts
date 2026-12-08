@@ -1,7 +1,7 @@
 import { NextApiRequest, NextApiResponse } from 'next';
 import nc from 'next-connect';
 import { sendEmail } from '../../utils/mailgun';
-import { generateReceiptEmail } from '../../utils/email';
+import { generateReceiptEmail, receiptSubject } from '../../utils/email';
 import { isInternalRequest, siteBaseUrl } from '../../utils/internalRequest';
 import { rateLimit } from '../../utils/rateLimit';
 import { Order } from '../../interfaces';
@@ -82,12 +82,16 @@ const handler = nc<Request, NextApiResponse>().post(async (req, res) => {
       ? req.body.benefitAllowance
       : undefined;
 
-  const { text, html } = generateReceiptEmail(order, siteBaseUrl(req), allowance);
+  const { text, html } = generateReceiptEmail(
+    order,
+    siteBaseUrl(req),
+    allowance
+  );
 
   const result = await sendEmail({
     to: order.customer.email,
     from: `Macaport <support@macaport.com>`,
-    subject: `Apparel Order [#${order.orderId}]`,
+    subject: receiptSubject(order),
     text,
     html,
   });
