@@ -296,6 +296,13 @@ describe('the receipt layout', () => {
     const pickup = render({ shippingMethod: 'Store Pickup' });
     const primary = render({ shippingMethod: 'Primary' });
 
+    expect(direct.text).toContain('Delivery: Ships to your address');
+    expect(direct.html).toContain('Ships to your address');
+    expect(pickup.text).toContain('Delivery: Pickup at Macaport, New London');
+    expect(pickup.html).toContain('Pickup at Macaport, New London');
+    expect(primary.text).toContain('Delivery: Ships to your store organizer');
+    expect(primary.html).toContain('Ships to your store organizer');
+
     for (const body of [direct.text, direct.html]) {
       expect(body).toContain('1 Main St');
       expect(body).toContain('New London, WI 54961');

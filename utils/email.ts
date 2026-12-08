@@ -838,6 +838,19 @@ function receiptItems(order: Order): ReceiptItem[] {
   });
 }
 
+// How the order reaches the customer, in a few words, for the box at the top.
+// The section further down has the address and the rest.
+function receiptDelivery(order: Order) {
+  if (order.shippingMethod === 'Direct') return 'Ships to your address';
+  if (order.shippingMethod === 'Store Pickup') {
+    return 'Pickup at Macaport, New London';
+  }
+  if (order.shippingMethod === 'Primary') {
+    return 'Ships to your store organizer';
+  }
+  return '';
+}
+
 // Where the order is going, in the words each shipping method has always
 // used.
 function receiptShipping(order: Order): { label: string; lines: string[] } {
@@ -939,6 +952,7 @@ function generateReceiptText(
     `Order #: ${order.orderId}`,
     `Store: ${order.store.name}`,
     `Placed: ${placedAt(order)}`,
+    ...(receiptDelivery(order) ? [`Delivery: ${receiptDelivery(order)}`] : []),
     ...(order.group ? [`Group: ${order.group}`] : []),
     `Name: ${order.customer.firstName} ${order.customer.lastName}`,
     `Email: ${order.customer.email}`,
@@ -1015,6 +1029,7 @@ function generateReceiptHtml(
     / at (.+)$/,
     (_, time: string) => ` <span style="white-space:nowrap;">at ${time}</span>`
   );
+  const delivery = receiptDelivery(order);
   const leadHtml = box(
     `<tr>${leadCell('Order number', `#${order.orderId}`, 'left')}${leadCell(
       'Order total',
@@ -1022,7 +1037,8 @@ function generateReceiptHtml(
       'right'
     )}</tr><tr><td colspan="2" style="padding:9px 18px 10px;border-top:1px solid ${BORDER_SOFT};">${table(
       leadRow('Store', escapeHtml(order.store.name.trim())) +
-        leadRow('Placed', placedHtml)
+        leadRow('Placed', placedHtml) +
+        (delivery ? leadRow('Delivery', escapeHtml(delivery)) : '')
     )}</td></tr>`,
     20
   );
@@ -1066,9 +1082,9 @@ function generateReceiptHtml(
                   ? `border-bottom:1px solid ${BORDER_SOFT};`
                   : ''
               }`;
-              return `<tr><td valign="top" style="padding:12px 12px 12px 0;${edge}color:#171717;${cell}font-size:15px;">${escapeHtml(
+              return `<tr><td valign="top" style="padding:12px 12px 12px 0;${edge}color:#171717;${cell}font-size:15px;"><span style="font-weight:600;">${escapeHtml(
                 item.name
-              )}${item.detail ? small(item.detail) : ''}${item.notes
+              )}</span>${item.detail ? small(item.detail) : ''}${item.notes
                 .map(small)
                 .join(
                   ''
