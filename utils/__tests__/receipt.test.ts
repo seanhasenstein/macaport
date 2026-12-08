@@ -305,6 +305,16 @@ describe('the receipt layout', () => {
     }
   });
 
+  it('says when the order was placed, in Central time', () => {
+    const { text, html } = generateReceiptEmail(
+      // 03:30 UTC on the 8th is still the evening of the 7th in Wisconsin.
+      order({ createdAt: '2026-12-08T03:30:00.000Z' }),
+      'https://macaport.com'
+    );
+    expect(html).toContain('placed December 7, 2026');
+    expect(text).toContain('Placed: December 7, 2026');
+  });
+
   it('keeps the group, the contact details and the support address', () => {
     const { text, html } = generateReceiptEmail(
       order({ group: '7th Grade' }),

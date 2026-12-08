@@ -762,8 +762,14 @@ const footerLink = (href: string, text: string) =>
 
 // A label and the lines under it: who ordered, where it is going. The lines
 // are inserted as they are, so callers escape them.
-const detailBlock = (label: string, lines: string[]) =>
-  `<div style="margin:24px 0 0;">${labelHtml(
+// Every block after the first sits under a hairline, the same rule the item
+// rows use, so the sections read as sections and not as one run of text.
+const detailBlock = (label: string, lines: string[], rule = true) =>
+  `<div style="margin:${
+    rule
+      ? `20px 0 0;padding:18px 0 0;border-top:1px solid ${BORDER_SOFT}`
+      : '24px 0 0'
+  };">${labelHtml(
     label
   )}<div style="margin:6px 0 0;color:#171717;font-family:${FONT};font-size:15px;line-height:1.55;">${lines.join(
     '<br />'
@@ -889,6 +895,21 @@ function receiptTotals(order: Order) {
   ] as Array<{ label: string; value: string; total?: boolean }>;
 }
 
+// "December 7, 2026". The day only, in Macaport's own time zone, as the
+// refund email gives it, so an evening order is not dated the next day. The
+// receipt goes out as the order is placed, so an order without a usable
+// timestamp is dated now.
+function placedDate(order: Order) {
+  const created = order.createdAt ? new Date(order.createdAt) : new Date();
+  const date = Number.isNaN(created.getTime()) ? new Date() : created;
+  return date.toLocaleDateString('en-US', {
+    timeZone: 'America/Chicago',
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric',
+  });
+}
+
 const orderLink = (order: Order, baseUrl: string) =>
   `${baseUrl}/store/${encodeURIComponent(
     order.store.id
@@ -909,6 +930,7 @@ function generateReceiptText(
     `This is confirmation for your ${order.store.name} order on macaport.com.`,
     '',
     `Order #: ${order.orderId}`,
+    `Placed: ${placedDate(order)}`,
     ...(order.group ? [`Group: ${order.group}`] : []),
     `Name: ${order.customer.firstName} ${order.customer.lastName}`,
     `Email: ${order.customer.email}`,
@@ -962,25 +984,21 @@ function generateReceiptHtml(
   const link = escapeHtml(orderLink(order, baseUrl));
   const cell = `font-family:${FONT};line-height:1.45;`;
 
-  // The two things a customer looks this email up for, as one box and the
-  // largest type in it, the way the refund email leads with its amount.
-  const lead = [
-    { label: 'Order number', value: `#${order.orderId}` },
-    { label: 'Order total', value: money(order.summary.total) },
-  ];
+  // The two things a customer looks this email up for, side by side in one
+  // box. Smaller than the refund email's amount on purpose: that email is
+  // about one figure, and here the total is set out in full further down.
+  const leadCell = (label: string, value: string, align: 'left' | 'right') =>
+    `<td valign="top" align="${align}" style="padding:14px 18px;text-align:${align};">${labelHtml(
+      label
+    )}<div style="margin:3px 0 0;color:#171717;font-family:${FONT};font-size:17px;line-height:1.35;font-weight:700;letter-spacing:-0.01em;">${escapeHtml(
+      value
+    )}</div></td>`;
   const leadHtml = box(
-    lead
-      .map(
-        (row, i) =>
-          `<tr><td style="padding:16px 18px;${
-            i === 0 ? '' : `border-top:1px solid ${BORDER_SOFT};`
-          }">${labelHtml(
-            row.label
-          )}<div style="margin:2px 0 0;color:#171717;font-family:${FONT};font-size:24px;line-height:1.3;font-weight:700;letter-spacing:-0.01em;">${escapeHtml(
-            row.value
-          )}</div></td></tr>`
-      )
-      .join(''),
+    `<tr>${leadCell('Order number', `#${order.orderId}`, 'left')}${leadCell(
+      'Order total',
+      money(order.summary.total),
+      'right'
+    )}</tr>`,
     20
   );
 
@@ -990,14 +1008,13 @@ function generateReceiptHtml(
       `${order.customer.firstName} ${order.customer.lastName}`.trim(),
       order.customer.email,
       formatPhoneNumber(order.customer.phone),
+      // One word is not a section, so the group is a line of these details.
+      order.group ? `Group: ${order.group}` : '',
     ]
       .filter(Boolean)
-      .map(escapeHtml)
+      .map(escapeHtml),
+    false
   );
-
-  const groupHtml = order.group
-    ? detailBlock('Group', [escapeHtml(order.group)])
-    : '';
 
   const shipping = receiptShipping(order);
   const shippingHtml =
@@ -1038,8 +1055,10 @@ function generateReceiptHtml(
         )}</div>`
       : '';
 
-  // The full order, with product photos, lives on the site.
-  const buttonHtml = `<table role="presentation" border="0" cellpadding="0" cellspacing="0" style="margin:24px 0 0;border-collapse:separate;"><tbody><tr><td align="center" bgcolor="#0d6b2b" style="background-color:#0d6b2b;border-radius:8px;"><a href="${link}" style="display:inline-block;padding:11px 20px;color:#ffffff;font-family:${FONT};font-size:14px;line-height:1.4;font-weight:600;text-decoration:none;">View your order</a></td></tr></tbody></table>`;
+  // The full order, with product photos, lives on the site. Full width at
+  // every size: it is the only action here, and doing that for phones alone
+  // would take a media query, which the shell does without.
+  const buttonHtml = `<table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="margin:24px 0 0;border-collapse:separate;"><tbody><tr><td align="center" bgcolor="#0d6b2b" style="background-color:#0d6b2b;border-radius:8px;"><a href="${link}" style="display:block;padding:12px 20px;text-align:center;color:#ffffff;font-family:${FONT};font-size:14px;line-height:1.4;font-weight:600;text-decoration:none;">View your order</a></td></tr></tbody></table>`;
 
   // How it adds up. A box of its own with no rules between its lines, like
   // the sums at the foot of a receipt, so it does not read as a second list
@@ -1096,8 +1115,8 @@ function generateReceiptHtml(
       firstName ? `Hi ${escapeHtml(firstName)}, this` : 'This'
     } is confirmation for your order from the ${escapeHtml(
       store
-    )} on macaport.com.`
-  )}${leadHtml}${contactHtml}${groupHtml}${shippingHtml}${itemsHtml}${summaryHtml}${buttonHtml}${noteBox(
+    )} on macaport.com, placed ${escapeHtml(placedDate(order))}.`
+  )}${leadHtml}${contactHtml}${shippingHtml}${itemsHtml}${summaryHtml}${buttonHtml}${noteBox(
     `Questions about your payment or order? Reply to this email, or write to <a href="mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(
       `Order Inquiry [Order #${order.orderId}]`
     )}" style="color:#737373;">${SUPPORT_EMAIL}</a>.`,
