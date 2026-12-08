@@ -311,8 +311,8 @@ describe('the receipt layout', () => {
       order({ createdAt: '2026-12-08T03:30:00.000Z' }),
       'https://macaport.com'
     );
-    expect(html).toContain('placed December 7, 2026');
-    expect(text).toContain('Placed: December 7, 2026');
+    expect(html).toContain('Placed December 7, 2026 at 9:30 PM CST');
+    expect(text).toContain('Placed: December 7, 2026 at 9:30 PM CST');
   });
 
   it('keeps the group, the contact details and the support address', () => {

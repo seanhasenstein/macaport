@@ -895,19 +895,25 @@ function receiptTotals(order: Order) {
   ] as Array<{ label: string; value: string; total?: boolean }>;
 }
 
-// "December 7, 2026". The day only, in Macaport's own time zone, as the
-// refund email gives it, so an evening order is not dated the next day. The
-// receipt goes out as the order is placed, so an order without a usable
-// timestamp is dated now.
-function placedDate(order: Order) {
+// "December 7, 2026 at 1:42 PM CST". In Macaport's own time zone, and
+// saying so, since the customer may not be in it. The receipt goes out as
+// the order is placed, so an order without a usable timestamp is dated now.
+function placedAt(order: Order) {
   const created = order.createdAt ? new Date(order.createdAt) : new Date();
   const date = Number.isNaN(created.getTime()) ? new Date() : created;
-  return date.toLocaleDateString('en-US', {
+  const day = date.toLocaleDateString('en-US', {
     timeZone: 'America/Chicago',
     year: 'numeric',
     month: 'long',
     day: 'numeric',
   });
+  const time = date.toLocaleTimeString('en-US', {
+    timeZone: 'America/Chicago',
+    hour: 'numeric',
+    minute: '2-digit',
+    timeZoneName: 'short',
+  });
+  return `${day} at ${time}`;
 }
 
 const orderLink = (order: Order, baseUrl: string) =>
@@ -930,7 +936,7 @@ function generateReceiptText(
     `This is confirmation for your ${order.store.name} order on macaport.com.`,
     '',
     `Order #: ${order.orderId}`,
-    `Placed: ${placedDate(order)}`,
+    `Placed: ${placedAt(order)}`,
     ...(order.group ? [`Group: ${order.group}`] : []),
     `Name: ${order.customer.firstName} ${order.customer.lastName}`,
     `Email: ${order.customer.email}`,
@@ -987,6 +993,8 @@ function generateReceiptHtml(
   // The two things a customer looks this email up for, side by side in one
   // box. Smaller than the refund email's amount on purpose: that email is
   // about one figure, and here the total is set out in full further down.
+  // When it was placed sits under them in the box's small type, where it
+  // can be found at a glance without competing with either.
   const leadCell = (label: string, value: string, align: 'left' | 'right') =>
     `<td valign="top" align="${align}" style="padding:14px 18px;text-align:${align};">${labelHtml(
       label
@@ -998,7 +1006,9 @@ function generateReceiptHtml(
       'Order total',
       money(order.summary.total),
       'right'
-    )}</tr>`,
+    )}</tr><tr><td colspan="2" style="padding:10px 18px;border-top:1px solid ${BORDER_SOFT};color:#737373;font-family:${FONT};font-size:13px;line-height:1.5;">Placed ${escapeHtml(
+      placedAt(order)
+    )}</td></tr>`,
     20
   );
 
@@ -1115,7 +1125,7 @@ function generateReceiptHtml(
       firstName ? `Hi ${escapeHtml(firstName)}, this` : 'This'
     } is confirmation for your order from the ${escapeHtml(
       store
-    )} on macaport.com, placed ${escapeHtml(placedDate(order))}.`
+    )} on macaport.com.`
   )}${leadHtml}${contactHtml}${shippingHtml}${itemsHtml}${summaryHtml}${buttonHtml}${noteBox(
     `Questions about your payment or order? Reply to this email, or write to <a href="mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(
       `Order Inquiry [Order #${order.orderId}]`
