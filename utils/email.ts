@@ -768,7 +768,7 @@ const detailBlock = (label: string, lines: string[], rule = true) =>
   `<div style="margin:${
     rule
       ? `20px 0 0;padding:18px 0 0;border-top:1px solid ${BORDER_SOFT}`
-      : '24px 0 0'
+      : '28px 0 0'
   };">${labelHtml(
     label
   )}<div style="margin:6px 0 0;color:#171717;font-family:${FONT};font-size:15px;line-height:1.55;">${lines.join(
@@ -1072,7 +1072,7 @@ function generateReceiptHtml(
     )}</span>`;
   const itemsHtml =
     items.length > 0
-      ? `<div style="margin:24px 0 0;">${labelHtml(
+      ? `<div style="margin:32px 0 0;">${labelHtml(
           items.length === 1 ? 'Order item' : 'Order items'
         )}</div><div style="margin:8px 0 0;">${table(
           items
