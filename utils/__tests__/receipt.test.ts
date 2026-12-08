@@ -1,4 +1,8 @@
-import { generateReceiptEmail, generateCodeEmailHtml } from '../email';
+import {
+  generateReceiptEmail,
+  generateCodeEmailHtml,
+  receiptSubject,
+} from '../email';
 import { Order } from '../../interfaces';
 
 const order = (o: Partial<Order> = {}): Order =>
@@ -330,5 +334,26 @@ describe('the receipt layout', () => {
         'https://macaport.com/store/store_1/order-confirmation?orderId=ABC-123'
       );
     }
+  });
+});
+
+describe('the receipt subject', () => {
+  it('names the store and the order', () => {
+    expect(receiptSubject(order())).toBe(
+      'Your Wildcats store order #ABC-123 is confirmed'
+    );
+  });
+
+  it('does not double the word when the store is already called one', () => {
+    expect(
+      receiptSubject(order({ store: { id: 's', name: 'Acme Employee Store' } }))
+    ).toBe('Your Acme Employee Store order #ABC-123 is confirmed');
+  });
+
+  it('keeps a line break in a store name out of the header', () => {
+    const subject = receiptSubject(
+      order({ store: { id: 's', name: 'Acme\r\nBcc: x@example.com' } })
+    );
+    expect(subject).not.toMatch(/[\r\n]/);
   });
 });

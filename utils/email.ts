@@ -1172,6 +1172,24 @@ function generateReceiptHtml(
   });
 }
 
+// "Your Wildcats Booster Club store order #WLD-48213 is confirmed". The
+// store is named because the subject is all an inbox list shows, and a
+// parent with children on two teams gets two of these. It reads like the
+// refund email's subject, so the two sit together in a search.
+//
+// Whitespace is collapsed first: a subject header cannot contain a line
+// break, and a store's name is typed by whoever set the store up.
+export function receiptSubject(order: Order) {
+  const oneLine = (value: string) =>
+    String(value ?? '')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  return `Your ${storePhrase(oneLine(order.store.name))} order #${oneLine(
+    order.orderId
+  )} is confirmed`;
+}
+
 // baseUrl is where the links in the receipt point: the public site in
 // production, the preview or the local server elsewhere.
 // `allowance` is what the member started with, passed in by submit-order,
