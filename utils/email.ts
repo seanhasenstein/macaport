@@ -1120,12 +1120,16 @@ function generateReceiptHtml(
     28
   );
 
+  // The store's name is set dark in the grey sentence, the way the refund
+  // email sets the order number: someone ordering from two teams' stores in
+  // a week needs to see which one this is without reading for it.
+  const storeName = order.store.name.trim();
   const body = `${heading('Thanks for your order')}${lede(
     `${
       firstName ? `Hi ${escapeHtml(firstName)}, this` : 'This'
-    } is confirmation for your order from the ${escapeHtml(
-      store
-    )} on macaport.com.`
+    } is confirmation for your order from the <strong style="color:#171717;">${escapeHtml(
+      storeName
+    )}</strong>${escapeHtml(store.slice(storeName.length))} on macaport.com.`
   )}${leadHtml}${contactHtml}${shippingHtml}${itemsHtml}${summaryHtml}${buttonHtml}${noteBox(
     `Questions about your payment or order? Reply to this email, or write to <a href="mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(
       `Order Inquiry [Order #${order.orderId}]`

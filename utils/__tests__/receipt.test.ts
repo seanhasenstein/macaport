@@ -265,7 +265,7 @@ describe('the receipt layout', () => {
     expect(html).toContain('email-logo.png');
     expect(html).toContain('New London, WI 54961');
     expect(html).toContain('Privacy policy');
-    expect(html).toContain('Wildcats store');
+    expect(html).toContain('>Wildcats</strong> store on macaport.com');
   });
 
   it('lists each item with its personalization, text and html', () => {
