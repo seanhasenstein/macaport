@@ -269,7 +269,7 @@ describe('the receipt layout', () => {
     expect(html).toContain('email-logo.png');
     expect(html).toContain('New London, WI 54961');
     expect(html).toContain('Privacy policy');
-    expect(html).toContain('>Wildcats</strong> store on macaport.com');
+    expect(html).toContain('Wildcats store on macaport.com');
   });
 
   it('lists each item with its personalization, text and html', () => {
@@ -315,7 +315,8 @@ describe('the receipt layout', () => {
       order({ createdAt: '2026-12-08T03:30:00.000Z' }),
       'https://macaport.com'
     );
-    expect(html).toContain('Placed December 7, 2026 at 9:30 PM CST');
+    expect(html).toContain('December 7, 2026');
+    expect(html).toContain('at 9:30 PM CST');
     expect(text).toContain('Placed: December 7, 2026 at 9:30 PM CST');
   });
 

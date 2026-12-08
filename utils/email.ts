@@ -913,7 +913,8 @@ function placedAt(order: Order) {
     minute: '2-digit',
     timeZoneName: 'short',
   });
-  return `${day} at ${time}`;
+  // Newer runtimes put a narrow no-break space before AM and PM.
+  return `${day} at ${time.replace(/\s+/g, ' ')}`;
 }
 
 const orderLink = (order: Order, baseUrl: string) =>
@@ -936,6 +937,7 @@ function generateReceiptText(
     `This is confirmation for your ${order.store.name} order on macaport.com.`,
     '',
     `Order #: ${order.orderId}`,
+    `Store: ${order.store.name}`,
     `Placed: ${placedAt(order)}`,
     ...(order.group ? [`Group: ${order.group}`] : []),
     `Name: ${order.customer.firstName} ${order.customer.lastName}`,
@@ -993,21 +995,34 @@ function generateReceiptHtml(
   // The two things a customer looks this email up for, side by side in one
   // box. Smaller than the refund email's amount on purpose: that email is
   // about one figure, and here the total is set out in full further down.
-  // When it was placed sits under them in the box's small type, where it
-  // can be found at a glance without competing with either.
+  // Which store and when sit under them as a label and a value each, set
+  // to either edge like the rows of the summary, so the box is filled across
+  // on a wide screen and still reads on a narrow one.
   const leadCell = (label: string, value: string, align: 'left' | 'right') =>
     `<td valign="top" align="${align}" style="padding:14px 18px;text-align:${align};">${labelHtml(
       label
     )}<div style="margin:3px 0 0;color:#171717;font-family:${FONT};font-size:17px;line-height:1.35;font-weight:700;letter-spacing:-0.01em;">${escapeHtml(
       value
     )}</div></td>`;
+  // The value is inserted as it is, so callers escape it.
+  const leadRow = (label: string, value: string) =>
+    `<tr><td valign="top" style="padding:3px 12px 3px 0;color:#737373;${cell}font-size:13px;white-space:nowrap;">${escapeHtml(
+      label
+    )}</td><td valign="top" align="right" style="padding:3px 0;color:#171717;${cell}font-size:13px;text-align:right;">${value}</td></tr>`;
+  // On a phone the date and time do not fit on one line. Held together, the
+  // time moves down whole, and the zone is not left on a line by itself.
+  const placedHtml = escapeHtml(placedAt(order)).replace(
+    / at (.+)$/,
+    (_, time: string) => ` <span style="white-space:nowrap;">at ${time}</span>`
+  );
   const leadHtml = box(
     `<tr>${leadCell('Order number', `#${order.orderId}`, 'left')}${leadCell(
       'Order total',
       money(order.summary.total),
       'right'
-    )}</tr><tr><td colspan="2" style="padding:10px 18px;border-top:1px solid ${BORDER_SOFT};color:#737373;font-family:${FONT};font-size:13px;line-height:1.5;">Placed ${escapeHtml(
-      placedAt(order)
+    )}</tr><tr><td colspan="2" style="padding:9px 18px 10px;border-top:1px solid ${BORDER_SOFT};">${table(
+      leadRow('Store', escapeHtml(order.store.name.trim())) +
+        leadRow('Placed', placedHtml)
     )}</td></tr>`,
     20
   );
@@ -1120,16 +1135,12 @@ function generateReceiptHtml(
     28
   );
 
-  // The store's name is set dark in the grey sentence, the way the refund
-  // email sets the order number: someone ordering from two teams' stores in
-  // a week needs to see which one this is without reading for it.
-  const storeName = order.store.name.trim();
   const body = `${heading('Thanks for your order')}${lede(
     `${
       firstName ? `Hi ${escapeHtml(firstName)}, this` : 'This'
-    } is confirmation for your order from the <strong style="color:#171717;">${escapeHtml(
-      storeName
-    )}</strong>${escapeHtml(store.slice(storeName.length))} on macaport.com.`
+    } is confirmation for your order from the ${escapeHtml(
+      store
+    )} on macaport.com.`
   )}${leadHtml}${contactHtml}${shippingHtml}${itemsHtml}${summaryHtml}${buttonHtml}${noteBox(
     `Questions about your payment or order? Reply to this email, or write to <a href="mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(
       `Order Inquiry [Order #${order.orderId}]`
