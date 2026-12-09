@@ -1,4 +1,8 @@
-import { generateReceiptEmail, generateCodeEmailHtml } from '../email';
+import {
+  generateReceiptEmail,
+  generateCodeEmailHtml,
+  receiptSubject,
+} from '../email';
 import { Order } from '../../interfaces';
 
 const order = (o: Partial<Order> = {}): Order =>
@@ -222,5 +226,142 @@ describe('the benefit block on a receipt', () => {
     );
     expect(html).not.toContain('<script>x</script>');
     expect(html).toContain('&lt;script&gt;');
+  });
+});
+
+describe('the receipt layout', () => {
+  const item = {
+    id: 'l1',
+    name: 'Hoodie <XL>',
+    price: 4300,
+    quantity: 2,
+    itemTotal: 8600,
+    personalizationTotal: 800,
+    merchandiseCode: 'HOOD',
+    sku: { color: { label: 'Forest Green' }, size: { label: 'Adult L' } },
+    personalizationAddons: [
+      {
+        id: 'a1',
+        itemId: 'p1',
+        addon: 'Name',
+        value: 'RIVERA',
+        location: 'Back',
+        lines: 1,
+        price: 500,
+        subItems: [
+          {
+            id: 'a2',
+            itemId: 'p2',
+            addon: 'Number',
+            value: '12',
+            location: 'Back',
+            lines: 1,
+            price: 300,
+            subItems: [],
+          },
+        ],
+      },
+    ],
+  } as unknown as Order['items'][number];
+
+  it('is in the shared shell, logo and footer included', () => {
+    const { html } = generateReceiptEmail(order(), 'https://macaport.com');
+    expect(html).toContain('email-logo.png');
+    expect(html).toContain('New London, WI 54961');
+    expect(html).toContain('Privacy policy');
+    expect(html).toContain('Wildcats store on macaport.com');
+  });
+
+  it('lists each item with its personalization, text and html', () => {
+    const { text, html } = generateReceiptEmail(
+      order({ items: [item] }),
+      'https://macaport.com'
+    );
+    expect(html).toContain('Hoodie &lt;XL&gt;');
+    expect(html).toContain('Forest Green · Adult L');
+    for (const body of [text, html]) {
+      expect(body).toContain('Name: RIVERA (back)');
+      expect(body).toContain('Number: 12 (back)');
+      expect(body).toContain('$86.00');
+    }
+    expect(html).toContain('Qty 2');
+    expect(text).toContain('qty 2');
+  });
+
+  it('says where the order is going for each shipping method', () => {
+    const render = (o: Partial<Order>) =>
+      generateReceiptEmail(order(o), 'https://macaport.com');
+
+    const direct = render({ shippingMethod: 'Direct' });
+    const pickup = render({ shippingMethod: 'Store Pickup' });
+    const primary = render({ shippingMethod: 'Primary' });
+
+    expect(direct.text).toContain('Delivery: Ships to your address');
+    expect(direct.html).toContain('Ships to your address');
+    expect(pickup.text).toContain('Delivery: Pickup at Macaport, New London');
+    expect(pickup.html).toContain('Pickup at Macaport, New London');
+    expect(primary.text).toContain('Delivery: Ships to your store organizer');
+    expect(primary.html).toContain('Ships to your store organizer');
+
+    for (const body of [direct.text, direct.html]) {
+      expect(body).toContain('1 Main St');
+      expect(body).toContain('New London, WI 54961');
+    }
+    for (const body of [pickup.text, pickup.html]) {
+      expect(body).toContain('3080 Frederick Farm Ln. Suite 101');
+    }
+    expect(pickup.html).toContain('pick up your order at our store');
+    for (const body of [primary.text, primary.html]) {
+      expect(body).toContain('shipped to the organizer of this store');
+    }
+  });
+
+  it('says when the order was placed, in Central time', () => {
+    const { text, html } = generateReceiptEmail(
+      // 03:30 UTC on the 8th is still the evening of the 7th in Wisconsin.
+      order({ createdAt: '2026-12-08T03:30:00.000Z' }),
+      'https://macaport.com'
+    );
+    expect(html).toContain('December 7, 2026');
+    expect(html).toContain('at 9:30 PM CST');
+    expect(text).toContain('Placed: December 7, 2026 at 9:30 PM CST');
+  });
+
+  it('keeps the group, the contact details and the support address', () => {
+    const { text, html } = generateReceiptEmail(
+      order({ group: '7th Grade' }),
+      'https://macaport.com'
+    );
+    for (const body of [text, html]) {
+      expect(body).toContain('ABC-123');
+      expect(body).toContain('7th Grade');
+      expect(body).toContain('sam@example.com');
+      expect(body).toContain('(920) 555-0134');
+      expect(body).toContain('support@macaport.com');
+      expect(body).toContain(
+        'https://macaport.com/store/store_1/order-confirmation?orderId=ABC-123'
+      );
+    }
+  });
+});
+
+describe('the receipt subject', () => {
+  it('names the store and the order', () => {
+    expect(receiptSubject(order())).toBe(
+      'Your Wildcats store order #ABC-123 is confirmed'
+    );
+  });
+
+  it('does not double the word when the store is already called one', () => {
+    expect(
+      receiptSubject(order({ store: { id: 's', name: 'Acme Employee Store' } }))
+    ).toBe('Your Acme Employee Store order #ABC-123 is confirmed');
+  });
+
+  it('keeps a line break in a store name out of the header', () => {
+    const subject = receiptSubject(
+      order({ store: { id: 's', name: 'Acme\r\nBcc: x@example.com' } })
+    );
+    expect(subject).not.toMatch(/[\r\n]/);
   });
 });

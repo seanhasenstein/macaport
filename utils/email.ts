@@ -14,6 +14,8 @@ import {
   SHIPPED_TO_ME,
 } from './contact';
 import {
+  FREE_ITEM_NOTE,
+  needsFreeItemNote,
   orderAdjustments,
   splitAdjustments,
   summarizeBenefitUse,
@@ -36,17 +38,17 @@ const PAGE_BG = '#f0f0f0'; // the ground both contact emails sit on
 // One source for the logo, used by the contact shell and the order receipt.
 // Previously two separate Cloudinary files — a transparent one and a flattened
 // one — which meant a logo change had to be made twice and could be made
-// inconsistently. This has an alpha channel and sits correctly on both the
-// receipt's white cell and the contact shell's grey ground.
+// inconsistently. This has an alpha channel and sits correctly on the shell's
+// grey ground, which the receipt now shares with every other email.
 //
 // Remote images are how email works, so the host of this file learns the
 // recipient's IP address and roughly when they opened the message. That is
 // disclosed in the privacy policy, and it is the reason this lives on
 // Macaport's own S3 bucket rather than on a third party's CDN.
 // Cropped and sized for email specifically, which is why it is not the same
-// file as the site logo: no transparent padding, and 400px wide so the largest
-// place it appears (200px on the receipt) still gets a clean 2x on a retina
-// screen without shipping a 1492px original to every inbox.
+// file as the site logo: no transparent padding, and 400px wide so it still
+// gets a clean 2x on a retina screen without shipping a 1492px original to
+// every inbox.
 const LOGO_URL =
   'https://macaport-public.s3.us-east-2.amazonaws.com/email-logo.png';
 
@@ -733,752 +735,486 @@ export function generateContactFormEmail(
   return { text, html };
 }
 
-// The adjustment rows of a receipt, as plain text, split either side of the
-// tax and shipping lines.
-// Both tables under the order share this. 240px was enough for "Subtotal"
-// against a short amount, but a benefit's name is the client's to choose and
-// the dashboard allows sixty characters, so a long label ran into its value
-// with nothing between them, and the balance reading "$0.00 of $150.00"
-// rather than a bare amount made the second table tighter still.
-//
-// Percentage rather than a wider fixed width, which is what I tried first:
-// the card gives about 295px on a 375px phone and about 240px on a 320px
-// one, so any fixed width that helps a desktop label overflows a phone. A
-// percentage takes what is there. The max-width stops the totals becoming
-// the widest thing on the page on desktop, and a client that drops it falls
-// back to the full width, which is wrong-looking but never clipped.
-const TOTALS_TABLE = 'width="100%" style="max-width:360px"';
+// The pieces below are the ones the dashboard's refund email is built from
+// (macaport-admin-dashboard utils/emailLayout.ts and utils/refundEmail.ts),
+// so the receipt a customer gets when they order and the note they get when
+// they are refunded read as two emails from the same company. Change one and
+// the other should follow.
+const SUPPORT_EMAIL = 'support@macaport.com';
 
-function receiptAdjustmentLines(order: Order) {
-  const line = (a: { label: string; amount: number }) =>
-    ` \n${a.label}: -${formatToMoney(-a.amount, true)}`;
+const heading = (text: string) =>
+  `<h1 style="margin:0;color:#171717;font-family:${FONT};font-size:22px;line-height:1.25;font-weight:700;letter-spacing:-0.01em;">${text}</h1>`;
+
+const lede = (text: string) =>
+  `<p style="margin:10px 0 0;color:#737373;font-family:${FONT};font-size:15px;line-height:1.6;">${text}</p>`;
+
+const noteBox = (text: string, top = 22) =>
+  `<p style="margin:${top}px 0 0;padding:14px 16px;color:#737373;background-color:#fafafa;border:1px solid ${BORDER};border-radius:10px;font-family:${FONT};font-size:13px;line-height:1.55;">${text}</p>`;
+
+// The small capitals above a value.
+const labelHtml = (text: string) =>
+  `<div style="margin:0;color:#737373;font-family:${FONT};font-size:12px;line-height:1.4;font-weight:600;text-transform:uppercase;letter-spacing:0.06em;">${escapeHtml(
+    text
+  )}</div>`;
+
+const footerLink = (href: string, text: string) =>
+  `<a href="${href}" style="color:#737373;text-decoration:underline;">${text}</a>`;
+
+// A label and the lines under it: who ordered, where it is going. The lines
+// are inserted as they are, so callers escape them.
+// Every block after the first sits under a hairline, the same rule the item
+// rows use, so the sections read as sections and not as one run of text.
+const detailBlock = (label: string, lines: string[], rule = true) =>
+  `<div style="margin:${
+    rule
+      ? `20px 0 0;padding:18px 0 0;border-top:1px solid ${BORDER_SOFT}`
+      : '28px 0 0'
+  };">${labelHtml(
+    label
+  )}<div style="margin:6px 0 0;color:#171717;font-family:${FONT};font-size:15px;line-height:1.55;">${lines.join(
+    '<br />'
+  )}</div></div>`;
+
+// A grey box with a rule round it, for the figures that matter most.
+const box = (rows: string, top: number) =>
+  `<table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" bgcolor="#fafafa" style="margin:${top}px 0 0;border-collapse:separate;background-color:#fafafa;border:1px solid ${BORDER};border-radius:10px;"><tbody>${rows}</tbody></table>`;
+
+const money = (cents: number) => formatToMoney(cents, true);
+
+// What was printed on an item for this customer, a line each: "Name: Smith
+// (back)". Two hoodies with different names on them are different items to
+// the customer, so the receipt says which is which.
+function personalizationLines(
+  item: Pick<Order['items'][number], 'personalizationAddons'>
+): string[] {
+  const lines: string[] = [];
+  for (const addon of item.personalizationAddons ?? []) {
+    for (const part of [addon, ...(addon.subItems ?? [])]) {
+      const value = String(part.value ?? '').trim();
+      if (!value) continue;
+      const where = String(part.location ?? '')
+        .trim()
+        .toLowerCase();
+      lines.push(`${part.addon}: ${value}${where ? ` (${where})` : ''}`);
+    }
+  }
+  return lines;
+}
+
+type ReceiptItem = {
+  name: string;
+  detail: string;
+  // Personalization, then any benefit that changed this line's price, then
+  // the reason a free item can still cost something.
+  notes: string[];
+  quantity: number;
+  total: number;
+};
+
+// The lines of the order as the confirmation page shows them: what was
+// bought, in which colour and size, what was printed on it, and what the
+// line came to after a free item.
+function receiptItems(order: Order): ReceiptItem[] {
+  const lineAdjustments = orderAdjustments(order).filter(a => a.lineId);
+
+  return (order.items ?? []).map(item => {
+    const adjustments = lineAdjustments.filter(a => a.lineId === item.id);
+    const total = item.itemTotal ?? item.price * item.quantity;
+    return {
+      name: item.name,
+      detail: [item.sku?.color?.label, item.sku?.size?.label]
+        .filter(Boolean)
+        .join(' · '),
+      notes: [
+        ...personalizationLines(item),
+        ...adjustments.map(a => a.label),
+        ...(needsFreeItemNote(total, adjustments, item.quantity)
+          ? [FREE_ITEM_NOTE]
+          : []),
+      ],
+      quantity: item.quantity,
+      total,
+    };
+  });
+}
+
+// How the order reaches the customer, in a few words, for the box at the top.
+// The section further down has the address and the rest.
+function receiptDelivery(order: Order) {
+  if (order.shippingMethod === 'Direct') return 'Ships to your address';
+  if (order.shippingMethod === 'Store Pickup') {
+    return 'Pickup at Macaport, New London';
+  }
+  if (order.shippingMethod === 'Primary') {
+    return 'Ships to your store organizer';
+  }
+  return '';
+}
+
+// Where the order is going, in the words each shipping method has always
+// used.
+function receiptShipping(order: Order): { label: string; lines: string[] } {
+  if (order.shippingMethod === 'Primary') {
+    return {
+      label: 'Order pickup',
+      lines: [
+        'Your order will be shipped to the organizer of this store. Please contact them for pickup information.',
+      ],
+    };
+  }
+  if (order.shippingMethod === 'Store Pickup') {
+    return {
+      label: 'Order pickup',
+      lines: [
+        "You selected to pick up your order at our store. We'll let you know when your order is ready. Our address is:",
+        '3080 Frederick Farm Ln. Suite 101',
+        'New London, WI 54961',
+      ],
+    };
+  }
+  if (order.shippingMethod === 'Direct') {
+    const address = order.shippingAddress;
+    return {
+      label: 'Shipping address',
+      lines: [
+        `${order.customer.firstName} ${order.customer.lastName}`.trim(),
+        `${address?.street ?? ''} ${address?.street2 ?? ''}`.trim(),
+        `${address?.city ?? ''}, ${address?.state ?? ''} ${
+          address?.zipcode ?? ''
+        }`.trim(),
+      ].filter(Boolean),
+    };
+  }
+  return { label: '', lines: [] };
+}
+
+// How the order adds up, a row each, in the order the pipeline applied them:
+// what changed the price sits above the tax it changed, and what paid toward
+// the bill sits below the shipping it paid for.
+function receiptTotals(order: Order) {
   const split = splitAdjustments(orderAdjustments(order));
+  const adjustment = (a: { label: string; amount: number }) => ({
+    label: a.label,
+    value: `-${money(-a.amount)}`,
+  });
 
-  return {
-    beforeTax: split.beforeTax.map(line).join(''),
-    afterShipping: split.afterShipping.map(line).join(''),
-  };
+  return [
+    { label: 'Subtotal', value: money(order.summary.subtotal) },
+    ...split.beforeTax.map(adjustment),
+    { label: 'Sales Tax', value: money(order.summary.salesTax) },
+    { label: 'Shipping', value: money(order.summary.shipping) },
+    ...split.afterShipping.map(adjustment),
+    { label: 'Total', value: money(order.summary.total), total: true },
+  ] as Array<{ label: string; value: string; total?: boolean }>;
 }
 
-// The member's benefit, as its own small block rather than a sentence.
-function benefitUseText(order: Order, allowance?: number) {
+// "December 7, 2026 at 1:42 PM CST". In Macaport's own time zone, and
+// saying so, since the customer may not be in it. The receipt goes out as
+// the order is placed, so an order without a usable timestamp is dated now.
+function placedAt(order: Order) {
+  const created = order.createdAt ? new Date(order.createdAt) : new Date();
+  const date = Number.isNaN(created.getTime()) ? new Date() : created;
+  const day = date.toLocaleDateString('en-US', {
+    timeZone: 'America/Chicago',
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric',
+  });
+  const time = date.toLocaleTimeString('en-US', {
+    timeZone: 'America/Chicago',
+    hour: 'numeric',
+    minute: '2-digit',
+    timeZoneName: 'short',
+  });
+  // Newer runtimes put a narrow no-break space before AM and PM.
+  return `${day} at ${time.replace(/\s+/g, ' ')}`;
+}
+
+const orderLink = (order: Order, baseUrl: string) =>
+  `${baseUrl}/store/${encodeURIComponent(
+    order.store.id
+  )}/order-confirmation?orderId=${encodeURIComponent(order.orderId)}`;
+
+function generateReceiptText(
+  order: Order,
+  baseUrl: string,
+  allowance?: number
+) {
+  const items = receiptItems(order);
+  const shipping = receiptShipping(order);
   const use = summarizeBenefitUse(order, allowance);
-  if (!use) return '';
-  return `\n\n${use.label} \nUsed on this order: ${use.used} \nRemaining: ${use.remaining}`;
+
+  const lines = [
+    `Hi ${order.customer.firstName},`,
+    '',
+    `This is confirmation for your ${order.store.name} order on macaport.com.`,
+    '',
+    `Order #: ${order.orderId}`,
+    `Store: ${order.store.name}`,
+    `Placed: ${placedAt(order)}`,
+    ...(receiptDelivery(order) ? [`Delivery: ${receiptDelivery(order)}`] : []),
+    ...(order.group ? [`Group: ${order.group}`] : []),
+    `Name: ${order.customer.firstName} ${order.customer.lastName}`,
+    `Email: ${order.customer.email}`,
+    `Phone: ${formatPhoneNumber(order.customer.phone)}`,
+    '',
+  ];
+  if (shipping.lines.length > 0) {
+    lines.push(`${shipping.label}:`, ...shipping.lines, '');
+  }
+  if (items.length > 0) {
+    lines.push('Order items:');
+    for (const item of items) {
+      lines.push(
+        `- ${[item.name, item.detail, ...item.notes]
+          .filter(Boolean)
+          .join(', ')}, qty ${item.quantity}: ${money(item.total)}`
+      );
+    }
+    lines.push('');
+  }
+  lines.push('Order Summary Link:', orderLink(order, baseUrl), '');
+  for (const row of receiptTotals(order)) {
+    lines.push(`${row.label}: ${row.value}`);
+  }
+  if (use) {
+    lines.push(
+      '',
+      use.label,
+      `Used on this order: ${use.used}`,
+      `Remaining: ${use.remaining}`
+    );
+  }
+  lines.push(
+    '',
+    `If you have any questions about your payment or order, reply to this email, or write to ${SUPPORT_EMAIL}.`,
+    '',
+    'Macaport',
+    MACAPORT_ADDRESS
+  );
+
+  return lines.join('\n');
 }
 
-function generateReceiptText(order: Order, baseUrl: string, allowance?: number) {
-  return `Hi ${order.customer.firstName},\n\nThis is confirmation for your ${
-    order.store.name
-  } order on macaport.com. \n\nOrder #: ${order.orderId} \nName: ${
-    order.customer.firstName
-  } ${order.customer.lastName} \nEmail: ${
-    order.customer.email
-  } \nPhone: ${formatPhoneNumber(order.customer.phone)} \n\nOrder Summary Link:
-  ${`${baseUrl}/store/${order.store.id}/order-confirmation?orderId=${order.orderId}`}
-    \n\nSubtotal: ${formatToMoney(order.summary.subtotal, true)}${
-    receiptAdjustmentLines(order).beforeTax
-  } \nSales Tax: ${formatToMoney(
-    order.summary.salesTax,
-    true
-  )} \nShipping: ${formatToMoney(order.summary.shipping, true)}${
-    receiptAdjustmentLines(order).afterShipping
-  } \nTotal: ${formatToMoney(order.summary.total, true)}${benefitUseText(order, allowance)}
-  `;
-}
+function generateReceiptHtml(
+  order: Order,
+  baseUrl: string,
+  allowance?: number
+) {
+  const store = storePhrase(order.store.name);
+  const firstName = (order.customer.firstName ?? '').trim();
+  const link = escapeHtml(orderLink(order, baseUrl));
+  const cell = `font-family:${FONT};line-height:1.45;`;
 
-function benefitUseHtml(order: Order, allowance?: number) {
-  const use = summarizeBenefitUse(order, allowance);
-  if (!use) return '';
-
-  const row = (label: string, value: string) =>
-    `<tr><td style="padding: 0 16px 2px 0">${escapeHtml(
+  // The two things a customer looks this email up for, side by side in one
+  // box. Smaller than the refund email's amount on purpose: that email is
+  // about one figure, and here the total is set out in full further down.
+  // Which store and when sit under them as a label and a value each, set
+  // to either edge like the rows of the summary, so the box is filled across
+  // on a wide screen and still reads on a narrow one.
+  const leadCell = (label: string, value: string, align: 'left' | 'right') =>
+    `<td valign="top" align="${align}" style="padding:14px 18px;text-align:${align};">${labelHtml(
       label
-    )}:</td><td style="padding: 0 0 2px; text-align: right; color: #1F2937">${escapeHtml(
+    )}<div style="margin:3px 0 0;color:#171717;font-family:${FONT};font-size:17px;line-height:1.35;font-weight:700;letter-spacing:-0.01em;">${escapeHtml(
+      value
+    )}</div></td>`;
+  // The value is inserted as it is, so callers escape it.
+  const leadRow = (label: string, value: string) =>
+    `<tr><td valign="top" style="padding:3px 12px 3px 0;color:#737373;${cell}font-size:13px;white-space:nowrap;">${escapeHtml(
+      label
+    )}</td><td valign="top" align="right" style="padding:3px 0;color:#171717;${cell}font-size:13px;text-align:right;">${value}</td></tr>`;
+  // On a phone the date and time do not fit on one line. Held together, the
+  // time moves down whole, and the zone is not left on a line by itself.
+  const placedHtml = escapeHtml(placedAt(order)).replace(
+    / at (.+)$/,
+    (_, time: string) => ` <span style="white-space:nowrap;">at ${time}</span>`
+  );
+  const delivery = receiptDelivery(order);
+  const leadHtml = box(
+    `<tr>${leadCell('Order number', `#${order.orderId}`, 'left')}${leadCell(
+      'Order total',
+      money(order.summary.total),
+      'right'
+    )}</tr><tr><td colspan="2" style="padding:9px 18px 10px;border-top:1px solid ${BORDER_SOFT};">${table(
+      leadRow('Store', escapeHtml(order.store.name.trim())) +
+        leadRow('Placed', placedHtml) +
+        (delivery ? leadRow('Delivery', escapeHtml(delivery)) : '')
+    )}</td></tr>`,
+    20
+  );
+
+  const contactHtml = detailBlock(
+    'Your details',
+    [
+      `${order.customer.firstName} ${order.customer.lastName}`.trim(),
+      order.customer.email,
+      formatPhoneNumber(order.customer.phone),
+      // One word is not a section, so the group is a line of these details.
+      order.group ? `Group: ${order.group}` : '',
+    ]
+      .filter(Boolean)
+      .map(escapeHtml),
+    false
+  );
+
+  const shipping = receiptShipping(order);
+  const shippingHtml =
+    shipping.lines.length > 0
+      ? detailBlock(shipping.label, shipping.lines.map(escapeHtml))
+      : '';
+
+  // One row an item: what it is on the left with everything that tells it
+  // apart under it, what it came to on the right over how many there were.
+  const items = receiptItems(order);
+  const small = (text: string) =>
+    `<br /><span style="color:#737373;font-size:13px;">${escapeHtml(
+      text
+    )}</span>`;
+  const itemsHtml =
+    items.length > 0
+      ? `<div style="margin:32px 0 0;">${labelHtml(
+          items.length === 1 ? 'Order item' : 'Order items'
+        )}</div><div style="margin:8px 0 0;">${table(
+          items
+            .map((item, n) => {
+              const edge = `border-top:1px solid ${BORDER_SOFT};${
+                n === items.length - 1
+                  ? `border-bottom:1px solid ${BORDER_SOFT};`
+                  : ''
+              }`;
+              return `<tr><td valign="top" style="padding:12px 12px 12px 0;${edge}color:#171717;${cell}font-size:15px;"><span style="font-weight:600;">${escapeHtml(
+                item.name
+              )}</span>${item.detail ? small(item.detail) : ''}${item.notes
+                .map(small)
+                .join(
+                  ''
+                )}</td><td valign="top" align="right" style="padding:12px 0;${edge}color:#171717;${cell}font-size:15px;white-space:nowrap;">${money(
+                item.total
+              )}${small(`Qty ${item.quantity}`)}</td></tr>`;
+            })
+            .join('')
+        )}</div>`
+      : '';
+
+  // The full order, with product photos, lives on the site. Full width at
+  // every size: it is the only action here, and doing that for phones alone
+  // would take a media query, which the shell does without.
+  const buttonHtml = `<table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="margin:24px 0 0;border-collapse:separate;"><tbody><tr><td align="center" bgcolor="#0d6b2b" style="background-color:#0d6b2b;border-radius:8px;"><a href="${link}" style="display:block;padding:12px 20px;text-align:center;color:#ffffff;font-family:${FONT};font-size:14px;line-height:1.4;font-weight:600;text-decoration:none;">View your order</a></td></tr></tbody></table>`;
+
+  // How it adds up. A box of its own with no rules between its lines, like
+  // the sums at the foot of a receipt, so it does not read as a second list
+  // of items.
+  const rows = receiptTotals(order);
+  const totalsHtml = table(
+    rows
+      .map((row, n) => {
+        // The total sits under a rule, with room above and below it.
+        const top = row.total ? 10 : 4;
+        const bottom = rows[n + 1]?.total ? 10 : row.total ? 6 : 4;
+        const rule = row.total ? `border-top:1px solid ${BORDER};` : '';
+        const size = row.total ? 15 : 14;
+        const weight = row.total ? 'font-weight:700;' : '';
+        return `<tr><td valign="top" style="padding:${top}px 12px ${bottom}px 0;${rule}color:${
+          row.total ? '#171717' : '#525252'
+        };${cell}font-size:${size}px;${weight}">${escapeHtml(
+          row.label === 'Sales Tax' ? 'Sales tax' : row.label
+        )}</td><td valign="top" align="right" style="padding:${top}px 0 ${bottom}px;${rule}color:#171717;${cell}font-size:${size}px;white-space:nowrap;${weight}">${escapeHtml(
+          row.value
+        )}</td></tr>`;
+      })
+      .join('')
+  );
+
+  // What the order drew on and what the member has left, under the total it
+  // helped pay, in the smaller type the refund email gives the parts of a
+  // total.
+  const use = summarizeBenefitUse(order, allowance);
+  const benefitRow = (label: string, value: string) =>
+    `<tr><td valign="top" style="padding:2px 12px 2px 0;color:#737373;${cell}font-size:13px;">${escapeHtml(
+      label
+    )}</td><td valign="top" align="right" style="padding:2px 0;color:#171717;${cell}font-size:13px;white-space:nowrap;">${escapeHtml(
       value
     )}</td></tr>`;
+  const useHtml = use
+    ? `<tr><td style="padding:12px 18px 12px;border-top:1px solid ${BORDER_SOFT};">${labelHtml(
+        use.label
+      )}<div style="margin:6px 0 0;">${table(
+        benefitRow('Used on this order', use.used) +
+          benefitRow('Remaining', use.remaining)
+      )}</div></td></tr>`
+    : '';
 
-  return `<div style="clear: both; padding: 16px 0 0">
-    <div style="padding: 14px 0 0; border-top: 1px solid #E5E7EB; font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: #6B7280">${escapeHtml(
-      use.label
-    )}</div>
-    <table align="left" border="0" cellpadding="0" cellspacing="0" role="presentation" width="100%" style="max-width:360px; margin: 6px 0 0; font-size: 15px; color: #6B7280; line-height: 1.5">
-      ${row('Used on this order', use.used)}
-      ${row('Remaining', use.remaining)}
-    </table>
-  </div>`;
+  const summaryHtml = box(
+    `<tr><td style="padding:14px 18px 12px;">${labelHtml(
+      'Order summary'
+    )}<div style="margin:8px 0 0;">${totalsHtml}</div></td></tr>${useHtml}`,
+    28
+  );
+
+  const body = `${heading('Thanks for your order')}${lede(
+    `${
+      firstName ? `Hi ${escapeHtml(firstName)}, this` : 'This'
+    } is confirmation for your order from the ${escapeHtml(
+      store
+    )} on macaport.com.`
+  )}${leadHtml}${contactHtml}${shippingHtml}${itemsHtml}${summaryHtml}${buttonHtml}${noteBox(
+    `Questions about your payment or order? Reply to this email, or write to <a href="mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(
+      `Order Inquiry [Order #${order.orderId}]`
+    )}" style="color:#737373;">${SUPPORT_EMAIL}</a>.`,
+    24
+  )}`;
+
+  const footer = [
+    footerLine(
+      `You are receiving this because you made a purchase from the ${escapeHtml(
+        store
+      )} at macaport.com. ${footerLink(
+        link,
+        'View your order in the web browser'
+      )}.`
+    ),
+    footerLine(
+      `${footerLink(
+        'https://www.macaport.com',
+        'macaport.com'
+      )} &nbsp;&middot;&nbsp; ${footerLink(
+        'https://www.macaport.com/privacy-policy',
+        'Privacy policy'
+      )}`
+    ),
+    footerLine(MACAPORT_ADDRESS),
+    footerLine(
+      `&copy; ${new Date().getFullYear()} Macaport LLC. All rights reserved.`,
+      true
+    ),
+  ].join('');
+
+  return shellHtml({
+    title: `${order.store.name} | Macaport`,
+    preheader: `Order #${
+      order.orderId
+    } from the ${store} is confirmed. Total ${money(order.summary.total)}.`,
+    body,
+    footer,
+  });
 }
 
-function generateReceiptHtml(order: Order, baseUrl: string, allowance?: number) {
-  return `<!DOCTYPE html>
-  <html lang="en">
-    <head>
-      <title>${escapeHtml(order.store.name)} | Macaport</title>
-      <meta http-equiv="Content-Type" content="text/html; charset=utf-8" />
-      <meta name="viewport" content="width=device-width, initial-scale=1" />
-      <meta http-equiv="X-UA-Compatible" content="IE=edge" />
-      <style type="text/css">
-        /* CLIENT_SPECIFIC STYLES */
-        body,
-        table,
-        td,
-        a {
-          -webkit-text-size-adjust: 100%;
-          -ms-text-size-adjust: 100%;
-        }
-        table,
-        td {
-          mso-table-lspace: 0pt;
-          mso-table-rspace: 0pt;
-        }
-        img {
-          -ms-interpolation-mode: bicubic;
-        }
-  
-        /* RESET STYLES */
-        img {
-          border: 0;
-          height: auto;
-          line-height: 100%;
-          outline: none;
-          text-decoration: none;
-        }
-        table {
-          border-collapse: collapse !important;
-        }
-        body {
-          height: 100% !important;
-          margin: 0 !important;
-          padding: 0 !important;
-          width: 100% !important;
-        }
-  
-        /* iOS BLUE LINKS */
-        a[x-apple-data-detectors] {
-          color: inherit !important;
-          text-decoration: none !important;
-          font-size: inherit !important;
-          font-family: inherit !important;
-          font-weight: inherit !important;
-          line-height: inherit !important;
-        }
-  
-        /* GMAIL BLUE LINKS */
-        u + #body a {
-          color: inherit;
-          text-decoration: none;
-          font-size: inherit;
-          font-family: inherit;
-          font-weight: inherit;
-          line-height: inherit;
-        }
-  
-        /* SAMSUNG MAIL BLUE LINKS */
-        #MessageViewBody a {
-          color: inherit;
-          text-decoration: none;
-          font-size: inherit;
-          font-family: inherit;
-          font-weight: inherit;
-          line-height: inherit;
-        }
-  
-        /* Universal styles for links and stuff */
-  
-        /* Responsive styles */
-        @media screen and (max-width: 600px) {
-          .mobile {
-            padding: 0 !important;
-            width: 100% !important;
-          }
-  
-          .mobile-padding {
-            padding: 0 24px !important;
-          }
-        }
-  
-        @media screen and (max-width: 500px) {
-          .mobile-full-width {
-            width: 100% !important;
-          }
-  
-          .item-title {
-            padding: 14px 0 0 !important;
-            font-size: 12px !important;
-            text-transform: uppercase !important;
-            letter-spacing: 0.25px !important;
-            font-weight: bold !important;
-          }
-        }
-      </style>
-    </head>
-    <body
-      id="body"
-      style="
-        margin: 0 !important;
-        padding: 0 !important;
-        background-color: #E5E7EB;
-      "
-    >
-      <table
-        border="0"
-        cellpadding="0"
-        cellspacing="0"
-        role="presentation"
-        width="100%"
-      >
-        <tr>
-          <td align="center" style="padding: 24px 0 0" class="mobile">
-            <table
-              class="mobile"
-              border="0"
-              cellpadding="0"
-              cellspacing="0"
-              role="presentation"
-              width="600"
-              bgcolor="#ffffff"
-              style="
-                background-color: #ffffff;
-                color: #1F2937;
-                font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto,
-                  Oxygen, Ubuntu, Cantarell, 'Open Sans', 'Helvetica Neue',
-                  sans-serif;
-                font-size: 18px;
-                line-height: 36px;
-                margin: 0;
-                padding: 0;
-              "
-            >
-              <tr>
-                <td style="padding: 0 64px;" class="mobile-padding">
-                  <table
-                    class="mobile"
-                    border="0"
-                    cellpadding="0"
-                    cellspacing="0"
-                    role="presentation"
-                    width="100%"
-                  >
-                    <!-- Logo -->
-                    <tr>
-                      <td align="center" style="padding: 40px 0 24px">
-                        <img
-                          src="${LOGO_URL}"
-                          alt="Macaport logo with mountains"
-                          width="200"
-                          height="${Math.round(200 / LOGO_RATIO)}"
-                          style="display: block; margin: 0 auto"
-                        />
-                      </td>
-                    </tr>
-  
-                    <!-- Store Title -->
-                    <tr>
-                      <td style="padding: 0; line-height: 1">
-                        <h1
-                          style="
-                            margin: 0;
-                            font-size: 20px;
-                            font-weight: 400;
-                            color: #111827;
-                            text-align: center;
-                          "
-                        >
-                          ${escapeHtml(order.store.name)}
-                        </h1>
-                      </td>
-                    </tr>
-  
-                    <!-- Order ID -->
-                    <tr>
-                      <td style="padding: 0 0 24px">
-                        <h1
-                          style="
-                            margin: 0;
-                            padding: 8px 0;
-                            font-size: 15px;
-                            font-weight: 400;
-                            color: #868f9d;
-                            text-align: center;
-                            line-height: 1;
-                          "
-                        >
-                          Order #${escapeHtml(order.orderId)}
-                        </h1>
-                        ${
-                          order.group
-                            ? `<p style="margin: 0; padding: 0; font-size: 15px; font-weight: 400; color: #868f9d; text-align: center; line-height: 1;">${escapeHtml(
-                                order.group
-                              )}</p>`
-                            : ''
-                        }
-                      </td>
-                    </tr>
-  
-                    <!-- Order Details -->
-                    <!-- First and Last Name -->
-                    <tr>
-                      <td style="font-size: 15px; line-height: 1.5">
-                        <table
-                          class="mobile-full-width"
-                          align="left"
-                          border="0"
-                          cellpadding="0"
-                          cellspacing="0"
-                          role="presentation"
-                          width="70"
-                        >
-                          <tr>
-                            <td
-                              class="item-title"
-                              style="color: #1F2937; font-weight: 500"
-                            >
-                              Name:
-                            </td>
-                          </tr>
-                        </table>
-                        <table
-                          class="mobile-full-width"
-                          align="left"
-                          border="0"
-                          cellpadding="0"
-                          cellspacing="0"
-                          role="presentation"
-                          width="300"
-                        >
-                          <tr>
-                            <td style="color: #6B7280">
-                              ${escapeHtml(order.customer.firstName)}
-                              ${escapeHtml(order.customer.lastName)}
-                            </td>
-                          </tr>
-                        </table>
-                      </td>
-                    </tr>
-                    <!-- Email Address -->
-                    <tr>
-                      <td style="font-size: 15px; line-height: 1.5">
-                        <table
-                          class="mobile-full-width"
-                          align="left"
-                          border="0"
-                          cellpadding="0"
-                          cellspacing="0"
-                          role="presentation"
-                          width="70"
-                        >
-                          <tr>
-                            <td
-                              class="item-title"
-                              style="color: #1F2937; font-weight: 500"
-                            >
-                              Email:
-                            </td>
-                          </tr>
-                        </table>
-                        <table
-                          class="mobile-full-width"
-                          align="left"
-                          border="0"
-                          cellpadding="0"
-                          cellspacing="0"
-                          role="presentation"
-                          width="300"
-                        >
-                          <tr>
-                            <td style="color: #6B7280">
-                              ${escapeHtml(order.customer.email)}
-                            </td>
-                          </tr>
-                        </table>
-                      </td>
-                    </tr>
-                    <!-- Phone Number -->
-                    <tr>
-                      <td style="font-size: 15px; line-height: 1.5">
-                        <table
-                          class="mobile-full-width"
-                          align="left"
-                          border="0"
-                          cellpadding="0"
-                          cellspacing="0"
-                          role="presentation"
-                          width="70"
-                        >
-                          <tr>
-                            <td
-                              class="item-title"
-                              style="color: #1F2937; font-weight: 500"
-                            >
-                              Phone:
-                            </td>
-                          </tr>
-                        </table>
-                        <table
-                          class="mobile-full-width"
-                          align="left"
-                          border="0"
-                          cellpadding="0"
-                          cellspacing="0"
-                          role="presentation"
-                          width="300"
-                        >
-                          <tr>
-                            <td style="color: #6B7280">
-                              ${escapeHtml(
-                                formatPhoneNumber(order.customer.phone)
-                              )}
-                            </td>
-                          </tr>
-                        </table>
-                      </td>
-                    </tr>
+// "Your Wildcats Booster Club store order #WLD-48213 is confirmed". The
+// store is named because the subject is all an inbox list shows, and a
+// parent with children on two teams gets two of these. It reads like the
+// refund email's subject, so the two sit together in a search.
+//
+// Whitespace is collapsed first: a subject header cannot contain a line
+// break, and a store's name is typed by whoever set the store up.
+export function receiptSubject(order: Order) {
+  const oneLine = (value: string) =>
+    String(value ?? '')
+      .replace(/\s+/g, ' ')
+      .trim();
 
-                    <!-- Pickup message (if shipping method is primary) -->
-                    ${
-                      order.shippingMethod === 'Primary'
-                        ? `
-                    <tr>
-                    <td style="padding: 24px 0 0; font-size: 15px; line-height: 1.5">
-                      <table
-                        class="mobile-full-width"
-                        border="0"
-                        cellpadding="0"
-                        cellspacing="0"
-                        role="presentation"
-                      >
-                        <tr>
-                          <td
-                            class="item-title"
-                            style="color: #1F2937; font-weight: 500"
-                          >
-                            Order Pickup
-                          </td>
-                        </tr>
-                      </table>
-                      <table
-                        class="mobile-full-width"
-                        border="0"
-                        cellpadding="0"
-                        cellspacing="0"
-                        role="presentation"
-                      >
-                        <tr>
-                          <td style="color: #6B7280">
-                            Your order will be shipped to the organizer of this store. Please contact them for pickup information.
-                          </td>
-                        </tr>
-                      </table>
-                    </td>
-                  </tr>
-                    `
-                        : ''
-                    }
-
-                    <!-- Shipping Address (if shipping method is store pickup) -->
-                    ${
-                      order.shippingMethod === 'Store Pickup'
-                        ? `
-                    <tr>
-                      <td style="padding: 24px 0 0; font-size: 15px; line-height: 1.5">
-                        <table
-                          class="mobile-full-width"
-                          border="0"
-                          cellpadding="0"
-                          cellspacing="0"
-                          role="presentation"
-                        >
-                          <tr>
-                            <td
-                              class="item-title"
-                              style="color: #1F2937; font-weight: 500"
-                            >
-                            Order Pickup
-                            </td>
-                          </tr>
-                        </table>
-                        <table
-                          class="mobile-full-width"
-                          border="0"
-                          cellpadding="0"
-                          cellspacing="0"
-                          role="presentation"
-                        >
-                          <tr>
-                            <td style="color: #6B7280">
-                              <div style="margin: 10px 0 0 0">You selected to pick up your order at our store. We'll let you know when your order is ready. Our address is:</div>
-                            </td>
-                          </tr>
-                          <tr>
-                            <td style="color: #6B7280; margin: 16px 0 0 0">
-                              <div style="margin: 16px 0 0 0">3080 Frederick Farm Ln. Suite 101</div>
-                            </td>
-                          </tr>
-                          <tr>
-                            <td style="color: #6B7280">
-                              New London, WI 54961
-                            </td>
-                          </tr>
-                        </table>
-                      </td>
-                    </tr>
-                    `
-                        : ''
-                    }
-
-                    <!-- Shipping Address (if shipping method is direct) -->
-                    ${
-                      order.shippingMethod === 'Direct'
-                        ? `
-                    <tr>
-                      <td style="padding: 24px 0 0; font-size: 15px; line-height: 1.5">
-                        <table
-                          class="mobile-full-width"
-                          border="0"
-                          cellpadding="0"
-                          cellspacing="0"
-                          role="presentation"
-                        >
-                          <tr>
-                            <td
-                              class="item-title"
-                              style="color: #1F2937; font-weight: 500"
-                            >
-                              Shipping Address
-                            </td>
-                          </tr>
-                        </table>
-                        <table
-                          class="mobile-full-width"
-                          border="0"
-                          cellpadding="0"
-                          cellspacing="0"
-                          role="presentation"
-                        >
-                          <tr>
-                            <td style="color: #6B7280">
-                              ${escapeHtml(
-                                order.customer.firstName
-                              )} ${escapeHtml(order.customer.lastName)}
-                            </td>
-                          </tr>
-                          <tr>
-                            <td style="color: #6B7280">
-                              ${escapeHtml(
-                                order.shippingAddress.street
-                              )} ${escapeHtml(order.shippingAddress.street2)}
-                            </td>
-                          </tr>
-                          <tr>
-                            <td style="color: #6B7280">
-                              ${escapeHtml(
-                                order.shippingAddress.city
-                              )}, ${escapeHtml(
-                            order.shippingAddress.state
-                          )} ${escapeHtml(order.shippingAddress.zipcode)}
-                            </td>
-                          </tr>
-                        </table>
-                      </td>
-                    </tr>
-                    `
-                        : ''
-                    }
-
-                    <!-- View Order Items Button -->
-                    <tr>
-                    <td style="padding: 24px 0 0; font-size: 15px; line-height: 1.5">
-                      <table
-                        class="mobile-full-width"
-                        border="0"
-                        cellpadding="0"
-                        cellspacing="0"
-                        role="presentation"
-                      >
-                        <tr>
-                          <td
-                            class="item-title"
-                            style="color: #1F2937; font-weight: 500"
-                          >
-                          Order Items
-                          </td>
-                        </tr>
-                      </table>
-                      <table
-                        class="mobile-full-width"
-                        border="0"
-                        cellpadding="0"
-                        cellspacing="0"
-                        role="presentation"
-                      >
-                        <tr>
-                          <td style="color: #6B7280">
-                          <div style="margin: 10px 0 0 0">For all order details and order items please <a href="${baseUrl}/store/${encodeURIComponent(
-    order.store.id
-  )}/order-confirmation?orderId=${encodeURIComponent(
+  return `Your ${storePhrase(oneLine(order.store.name))} order #${oneLine(
     order.orderId
-  )}" style="color: #4338CA; text-decoration: underline">click here</a>.</div>
-                          </td>
-                        </tr>
-                      </table>
-                    </td>
-                  </tr>
-  
-                    <!-- Order Totals -->
-                    <tr>
-                      <td
-                        style="
-                          padding: 32px 0 42px;
-                          font-size: 15px;
-                          color: #6B7280;
-                          line-height: 1.5;
-                        "
-                      >
-                        <table
-                          align="left"
-                          border="0"
-                          cellpadding="0"
-                          cellspacing="0"
-                          role="presentation"
-                          ${TOTALS_TABLE}
-                        >
-                          <tr>
-                            <td style="padding: 0 16px 2px 0">Subtotal:</td>
-                            <td style="padding: 0 0 2px; text-align: right; white-space: nowrap; color: #1F2937">
-                              ${formatToMoney(order.summary.subtotal, true)}
-                            </td>
-                          </tr>
-                          ${splitAdjustments(orderAdjustments(order))
-                            .beforeTax.map(
-                              adjustment => `<tr>
-                            <td style="padding: 0 16px 2px 0">${escapeHtml(
-                              adjustment.label
-                            )}:</td>
-                            <td style="padding: 0 0 2px; text-align: right; white-space: nowrap; color: #1F2937">
-                              -${formatToMoney(-adjustment.amount, true)}
-                            </td>
-                          </tr>`
-                            )
-                            .join('')}
-                          <tr>
-                            <td style="padding: 0 16px 2px 0">Sales Tax:</td>
-                            <td style="padding: 0 0 2px; text-align: right; white-space: nowrap; color: #1F2937">
-                              ${formatToMoney(order.summary.salesTax, true)}
-                            </td>
-                          </tr>
-                          <tr>
-                            <td style="padding: 0 16px 2px 0">Shipping:</td>
-                            <td style="padding: 0 0 2px; text-align: right; white-space: nowrap; color: #1F2937">
-                              ${formatToMoney(order.summary.shipping, true)}
-                            </td>
-                          </tr>
-                          ${splitAdjustments(orderAdjustments(order))
-                            .afterShipping.map(
-                              adjustment => `<tr>
-                            <td style="padding: 0 16px 2px 0">${escapeHtml(
-                              adjustment.label
-                            )}:</td>
-                            <td style="padding: 0 0 2px; text-align: right; white-space: nowrap; color: #1F2937">
-                              -${formatToMoney(-adjustment.amount, true)}
-                            </td>
-                          </tr>`
-                            )
-                            .join('')}
-                          <tr>
-                            <td style="font-weight: 600; color: #1F2937">
-                              Total:
-                            </td>
-                            <td
-                              style="
-                                text-align: right;
-                                font-weight: 600;
-                                color: #059669;
-                              "
-                            >
-                              ${formatToMoney(order.summary.total, true)}
-                            </td>
-                          </tr>
-                        </table>
-                        ${benefitUseHtml(order, allowance)}
-                      </td>
-                    </tr>
-  
-                    <!-- Questions and contact -->
-                    <tr>
-                      <td>
-                        <table
-                          border="0"
-                          cellpadding="0"
-                          cellspacing="0"
-                          role="presentation"
-                          width="100%"
-                        >
-                          <tr>
-                            <td
-                              style="
-                                padding: 28px 0;
-                                font-size: 16px;
-                                color: #6B7280;
-                                line-height: 1.5;
-                                border-top: 1px solid #E5E7EB;
-                                border-bottom: 1px solid #E5E7EB;
-                              "
-                            >
-                              <p style="margin: 0">
-                                If you have any questions about your payment or order,
-                                please contact us at
-                                <a
-                                  href="mailto:support@macaport.com?subject=Order Inquiry [Order #${encodeURIComponent(
-                                    order.orderId
-                                  )}]"
-                                  style="color: #4338CA; text-decoration: none"
-                                  >support@macaport.com</a
-                                >.
-                              </p>
-                            </td>
-                          </tr>
-                        </table>
-                      </td>
-                    </tr>
-  
-                    <!-- Footer -->
-                    <tr>
-                      <td
-                        style="
-                          padding: 40px 0;
-                          color: #6B7280;
-                          font-size: 14px;
-                          line-height: 1.3;
-                        "
-                      >
-                        <p style="margin: 0 0 20px 0">
-                          You're receiving this email because you made a purchase
-                        from the ${escapeHtml(
-                          storePhrase(order.store.name)
-                        )} by <a href="${baseUrl}" style="color: #4338CA; text-decoration: none">Macaport LLC</a>.
-                        </p>
-                        <p style="margin: 0 0 20px 0">
-                          <a href="${baseUrl}/store/${encodeURIComponent(
-    order.store.id
-  )}/order-confirmation?orderId=${encodeURIComponent(
-    order.orderId
-  )}" style="color: #4338CA; text-decoration: none">Click here</a> to view your order in the web browser.
-                        </p>
-                        <p style="margin: 0">
-                          ${MACAPORT_ADDRESS}
-                        </p>
-                      </td>
-                    </tr>
-                  </table>
-                </td>
-              </tr>
-            </table>
-          </td>
-        </tr>
-      </table>
-    </body>
-  </html>
-  `;
+  )} is confirmed`;
 }
 
 // baseUrl is where the links in the receipt point: the public site in
